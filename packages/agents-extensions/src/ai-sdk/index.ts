@@ -396,7 +396,10 @@ function createProtocolToolCallItem(args: {
   input: unknown;
   providerData: Record<string, any> | undefined;
   providerExecuted?: boolean;
-}): protocol.FunctionCallItem | protocol.ToolSearchCallItem {
+}):
+  | protocol.FunctionCallItem
+  | protocol.ToolSearchCallItem
+  | protocol.HostedToolCallItem {
   const {
     requestedTool,
     toolCallId,
@@ -430,6 +433,20 @@ function createProtocolToolCallItem(args: {
   } else {
     toolCallArguments = JSON.stringify(input ?? {});
   }
+
+  if (providerExecuted === true) {
+    // The provider already ran this tool (e.g. OpenAI web search). Reporting it
+    // as a function call would make the runner look for a local tool.
+    return {
+      type: 'hosted_tool_call',
+      id: toolCallId,
+      name: toolName,
+      arguments: toolCallArguments,
+      status: 'completed',
+      providerData,
+    };
+  }
+
   const requestedFunctionTool =
     requestedTool &&
     !('toolName' in requestedTool) &&
@@ -459,6 +476,34 @@ function getAiSdkToolResultValue(part: any): unknown {
   }
 
   return undefined;
+}
+
+function getProviderToolResultValue(part: any): unknown {
+  if ('result' in part) {
+    return part.result;
+  }
+  return isRecord(part.output) ? part.output.value : undefined;
+}
+
+/**
+ * Records a provider-executed tool result on its hosted tool call item.
+ */
+function applyHostedToolResult(
+  item: protocol.HostedToolCallItem,
+  part: any,
+): void {
+  const value = getProviderToolResultValue(part);
+  if (value !== undefined) {
+    item.output = typeof value === 'string' ? value : JSON.stringify(value);
+  }
+  const isError =
+    part.isError === true ||
+    (isRecord(part.output) &&
+      typeof part.output.type === 'string' &&
+      part.output.type.startsWith('error'));
+  if (isError) {
+    item.status = 'failed';
+  }
 }
 
 function createProtocolToolSearchOutputItem(args: {
@@ -1070,6 +1115,10 @@ export class AiSdkModel implements Model {
           string,
           SerializedTool | SerializedHandoff
         >();
+        const hostedToolCallsById = new Map<
+          string,
+          protocol.HostedToolCallItem
+        >();
         let pendingTextParts: string[] = [];
         const flushPendingText = () => {
           if (pendingTextParts.length === 0) {
@@ -1167,8 +1216,17 @@ export class AiSdkModel implements Model {
                   (hasToolCalls ? result.providerMetadata : undefined),
               ),
             });
+            if (toolCallItem.type === 'hosted_tool_call') {
+              hostedToolCallsById.set(part.toolCallId, toolCallItem);
+            }
             flushPendingText();
             output.push(toolCallItem);
+            continue;
+          }
+
+          const hostedToolCall = hostedToolCallsById.get(part.toolCallId);
+          if (hostedToolCall) {
+            applyHostedToolResult(hostedToolCall, part);
             continue;
           }
 
@@ -1371,10 +1429,15 @@ export class AiSdkModel implements Model {
             item:
               | protocol.FunctionCallItem
               | protocol.ToolSearchCallItem
-              | protocol.ToolSearchOutputItem;
+              | protocol.ToolSearchOutputItem
+              | protocol.HostedToolCallItem;
           };
       const orderedOutputEntries: StreamOutputEntry[] = [];
       const toolCallEntryIndexById = new Map<string, number>();
+      const hostedToolCallsById = new Map<
+        string,
+        protocol.HostedToolCallItem
+      >();
       const streamingFunctionCallIds = new Set<string>();
       const requestedToolsByCallId = new Map<
         string,
@@ -1424,7 +1487,8 @@ export class AiSdkModel implements Model {
         item:
           | protocol.FunctionCallItem
           | protocol.ToolSearchCallItem
-          | protocol.ToolSearchOutputItem,
+          | protocol.ToolSearchOutputItem
+          | protocol.HostedToolCallItem,
         toolCallId?: string,
       ) => {
         const existingIndex = toolCallId
@@ -1569,6 +1633,9 @@ export class AiSdkModel implements Model {
                   (part as any).providerMetadata,
                 ),
               });
+              if (toolCallItem.type === 'hosted_tool_call') {
+                hostedToolCallsById.set(toolCallId, toolCallItem);
+              }
               appendToolItem(toolCallItem, toolCallId);
             }
             break;
@@ -1576,6 +1643,11 @@ export class AiSdkModel implements Model {
           case 'tool-result': {
             const toolCallId = (part as any).toolCallId;
             if (!toolCallId) {
+              break;
+            }
+            const hostedToolCall = hostedToolCallsById.get(toolCallId);
+            if (hostedToolCall) {
+              applyHostedToolResult(hostedToolCall, part);
               break;
             }
             const requestedTool =

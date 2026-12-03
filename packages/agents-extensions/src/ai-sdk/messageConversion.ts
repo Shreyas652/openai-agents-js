@@ -707,7 +707,48 @@ export function itemsToLanguageV2Messages(
     }
 
     if (item.type === 'hosted_tool_call') {
-      throw new UserError('Hosted tool calls are not supported');
+      if (!isProviderExecutedToolCallForModel(item, model)) {
+        throw new UserError('Hosted tool calls are not supported');
+      }
+      // A provider-executed tool call this model produced through the AI SDK:
+      // replay it the way the AI SDK does, as an assistant tool call plus result.
+      if (!currentAssistantMessage) {
+        currentAssistantMessage = {
+          role: 'assistant',
+          content: [],
+          providerOptions: toProviderOptions(item.providerData, model),
+        };
+      }
+      if (
+        Array.isArray(currentAssistantMessage.content) &&
+        currentAssistantMessage.role === 'assistant'
+      ) {
+        appendPendingReasonerReasoningToCurrentAssistant();
+        const providerOptions = toProviderOptions(item.providerData, model);
+        currentAssistantMessage.content.push({
+          type: 'tool-call',
+          toolCallId: item.id!,
+          toolName: item.name,
+          input: parseArguments(item.arguments),
+          providerExecuted: true,
+          providerOptions,
+        });
+        if (typeof item.output === 'string') {
+          const value = parseJsonOrString(item.output);
+          const isError = item.status === 'failed';
+          currentAssistantMessage.content.push({
+            type: 'tool-result',
+            toolCallId: item.id!,
+            toolName: item.name,
+            output:
+              typeof value === 'string'
+                ? { type: isError ? 'error-text' : 'text', value }
+                : { type: isError ? 'error-json' : 'json', value },
+            providerOptions,
+          } as LanguageModelV2ToolResultPart);
+        }
+      }
+      continue;
     }
 
     if (item.type === 'computer_call') {
@@ -1269,4 +1310,28 @@ export function parseArguments(args: string | undefined | null): any {
   } catch (_) {
     return {};
   }
+}
+
+function parseJsonOrString(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch (_) {
+    return value;
+  }
+}
+
+/**
+ * Whether a hosted tool call came from this same model through the AI SDK
+ * adapter, so the provider can accept it back as a provider-executed call.
+ */
+function isProviderExecutedToolCallForModel(
+  item: protocol.HostedToolCallItem,
+  model: LanguageModelCompatible,
+): boolean {
+  return (
+    typeof item.id === 'string' &&
+    isRecord(item.providerData) &&
+    typeof item.providerData.model === 'string' &&
+    isProviderDataForModel(item.providerData, model)
+  );
 }

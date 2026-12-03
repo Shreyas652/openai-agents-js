@@ -20,6 +20,7 @@ import {
   toolNamespace,
   withTrace,
   UserError,
+  webSearchTool,
   setTraceProcessors,
   setTracingDisabled,
   type Span,
@@ -5401,5 +5402,175 @@ describe('AiSdkModel', () => {
         expect((error as any).statusCode).toBe(504);
       }
     });
+  });
+});
+
+describe('provider-executed hosted tools', () => {
+  const webSearchResult = {
+    action: { type: 'search', query: 'weather' },
+    sources: [{ type: 'url', url: 'https://example.com' }],
+  };
+
+  function webSearchParts() {
+    return [
+      {
+        type: 'tool-call',
+        toolCallId: 'ws_1',
+        toolName: 'web_search',
+        input: '{}',
+        providerExecuted: true,
+      },
+      {
+        type: 'tool-result',
+        toolCallId: 'ws_1',
+        toolName: 'web_search',
+        result: webSearchResult,
+      },
+      { type: 'text', text: 'It is sunny.' },
+    ];
+  }
+
+  test('runs a provider-executed web search without a local tool', async () => {
+    const prompts: any[] = [];
+    const model = new AiSdkModel(
+      stubModel(
+        {
+          async doGenerate(options: any) {
+            prompts.push(options.prompt);
+            return {
+              content:
+                prompts.length === 1
+                  ? webSearchParts()
+                  : [{ type: 'text', text: 'Still sunny.' }],
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              providerMetadata: {},
+              response: { id: `resp_${prompts.length}` },
+              finishReason: 'stop',
+              warnings: [],
+            } as any;
+          },
+        },
+        { provider: 'openai.responses', specificationVersion: 'v3' },
+      ),
+    );
+    const agent = new Agent({
+      name: 'Searcher',
+      model,
+      tools: [webSearchTool()],
+    });
+
+    const result = await run(agent, 'Weather?');
+
+    expect(result.finalOutput).toBe('It is sunny.');
+    const hostedCall = result.newItems.find(
+      (item) => item.rawItem?.type === 'hosted_tool_call',
+    )?.rawItem as protocol.HostedToolCallItem;
+    expect(hostedCall).toMatchObject({
+      type: 'hosted_tool_call',
+      id: 'ws_1',
+      name: 'web_search',
+      arguments: '{}',
+      status: 'completed',
+    });
+    expect(JSON.parse(hostedCall.output!)).toEqual(webSearchResult);
+    expect(
+      result.newItems.some((item) => item.rawItem?.type === 'function_call'),
+    ).toBe(false);
+
+    // The next turn replays the call to the same model as a provider-executed
+    // tool call with its result, instead of failing.
+    await run(agent, [...result.history, { role: 'user', content: 'More?' }]);
+    const assistantParts = prompts[1]
+      .filter((message: any) => message.role === 'assistant')
+      .flatMap((message: any) => message.content);
+    expect(assistantParts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'tool-call',
+          toolCallId: 'ws_1',
+          toolName: 'web_search',
+          input: {},
+          providerExecuted: true,
+        }),
+        expect.objectContaining({
+          type: 'tool-result',
+          toolCallId: 'ws_1',
+          toolName: 'web_search',
+          output: { type: 'json', value: webSearchResult },
+        }),
+      ]),
+    );
+  });
+
+  test('streams a provider-executed tool call with its result', async () => {
+    const { response } = await collectStreamResponse(
+      [
+        ...webSearchParts().slice(0, 2),
+        { type: 'text-start', id: 't1' },
+        { type: 'text-delta', id: 't1', delta: 'It is sunny.' },
+        { type: 'text-end', id: 't1' },
+        {
+          type: 'finish',
+          finishReason: 'stop',
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+        },
+      ],
+      'v3',
+    );
+
+    const types = response.output.map((item: any) => item.type);
+    expect(types).toEqual(['hosted_tool_call', 'message']);
+    expect(response.output[0]).toMatchObject({
+      id: 'ws_1',
+      name: 'web_search',
+      status: 'completed',
+    });
+    expect(JSON.parse(response.output[0].output)).toEqual(webSearchResult);
+  });
+
+  test('marks failed provider-executed tool results', async () => {
+    const { response } = await collectStreamResponse(
+      [
+        webSearchParts()[0],
+        {
+          type: 'tool-result',
+          toolCallId: 'ws_1',
+          toolName: 'web_search',
+          result: { error: 'blocked' },
+          isError: true,
+        },
+        {
+          type: 'finish',
+          finishReason: 'stop',
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+        },
+      ],
+      'v3',
+    );
+
+    expect(response.output[0]).toMatchObject({
+      type: 'hosted_tool_call',
+      status: 'failed',
+      output: JSON.stringify({ error: 'blocked' }),
+    });
+  });
+
+  test('still rejects hosted tool calls from another model', () => {
+    const items = [
+      {
+        type: 'hosted_tool_call',
+        id: 'ws_1',
+        name: 'web_search_call',
+        status: 'completed',
+        providerData: { type: 'web_search_call', id: 'ws_1' },
+      },
+    ] as protocol.ModelItem[];
+
+    expect(() =>
+      itemsToLanguageV2Messages(
+        stubModel({}, { provider: 'anthropic.messages' }),
+        items,
+      ),
+    ).toThrow('Hosted tool calls are not supported');
   });
 });
