@@ -35,9 +35,25 @@ export const DEFAULT_STREAMABLE_HTTP_MCP_CLIENT_LOGGER_NAME =
 export const DEFAULT_SSE_MCP_CLIENT_LOGGER_NAME =
   'openai-agents:sse-mcp-client';
 
+/**
+ * Marks servers whose tool list is cached only on the instance. Default names
+ * such as `stdio: npx` or `sse: <url>` do not identify a server, so a server
+ * created without an explicit name must not share the process-wide tools cache.
+ * Registered globally because discovery and the server can load separate CJS and
+ * ESM copies of core.
+ */
+export const TOOLS_CACHE_INSTANCE_SCOPED = Symbol.for(
+  'openai.agents.core.toolsCacheInstanceScoped',
+);
+
+function hasExplicitServerName(options: { name?: string }): boolean {
+  return typeof options.name === 'string' && options.name.length > 0;
+}
+
 export abstract class BaseMCPServerStdio implements MCPServer {
   public cacheToolsList: boolean;
   protected _cachedTools: any[] | undefined = undefined;
+  public readonly [TOOLS_CACHE_INSTANCE_SCOPED]: boolean;
   public toolFilter?: MCPToolFilterCallable | MCPToolFilterStatic;
   public toolMetaResolver?: MCPToolMetaResolver;
   public customDataExtractor?: MCPToolCustomDataExtractor;
@@ -51,6 +67,7 @@ export abstract class BaseMCPServerStdio implements MCPServer {
     this.logger =
       options.logger ?? getLogger(DEFAULT_STDIO_MCP_CLIENT_LOGGER_NAME);
     this.cacheToolsList = options.cacheToolsList ?? false;
+    this[TOOLS_CACHE_INSTANCE_SCOPED] = !hasExplicitServerName(options);
     this.toolFilter = options.toolFilter;
     this.toolMetaResolver = options.toolMetaResolver;
     this.customDataExtractor = options.customDataExtractor;
@@ -98,6 +115,7 @@ export abstract class BaseMCPServerStdio implements MCPServer {
 export abstract class BaseMCPServerStreamableHttp implements MCPServer {
   public cacheToolsList: boolean;
   protected _cachedTools: any[] | undefined = undefined;
+  public readonly [TOOLS_CACHE_INSTANCE_SCOPED]: boolean;
   public toolFilter?: MCPToolFilterCallable | MCPToolFilterStatic;
   public toolMetaResolver?: MCPToolMetaResolver;
   public customDataExtractor?: MCPToolCustomDataExtractor;
@@ -112,6 +130,7 @@ export abstract class BaseMCPServerStreamableHttp implements MCPServer {
       options.logger ??
       getLogger(DEFAULT_STREAMABLE_HTTP_MCP_CLIENT_LOGGER_NAME);
     this.cacheToolsList = options.cacheToolsList ?? false;
+    this[TOOLS_CACHE_INSTANCE_SCOPED] = !hasExplicitServerName(options);
     this.toolFilter = options.toolFilter;
     this.toolMetaResolver = options.toolMetaResolver;
     this.customDataExtractor = options.customDataExtractor;
@@ -160,6 +179,7 @@ export abstract class BaseMCPServerStreamableHttp implements MCPServer {
 export abstract class BaseMCPServerSSE implements MCPServer {
   public cacheToolsList: boolean;
   protected _cachedTools: any[] | undefined = undefined;
+  public readonly [TOOLS_CACHE_INSTANCE_SCOPED]: boolean;
   public toolFilter?: MCPToolFilterCallable | MCPToolFilterStatic;
   public toolMetaResolver?: MCPToolMetaResolver;
   public customDataExtractor?: MCPToolCustomDataExtractor;
@@ -173,6 +193,7 @@ export abstract class BaseMCPServerSSE implements MCPServer {
     this.logger =
       options.logger ?? getLogger(DEFAULT_SSE_MCP_CLIENT_LOGGER_NAME);
     this.cacheToolsList = options.cacheToolsList ?? false;
+    this[TOOLS_CACHE_INSTANCE_SCOPED] = !hasExplicitServerName(options);
     this.toolFilter = options.toolFilter;
     this.toolMetaResolver = options.toolMetaResolver;
     this.customDataExtractor = options.customDataExtractor;

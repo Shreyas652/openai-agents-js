@@ -375,6 +375,101 @@ describe('MCP tools cache invalidation', () => {
     });
   });
 
+  describe('servers without an explicit name', () => {
+    class DefaultNamedStub extends NodeMCPServerStdio {
+      public fetches = 0;
+      constructor(
+        fullCommand: string,
+        private readonly toolList: MCPTool[],
+      ) {
+        super({ fullCommand, cacheToolsList: true });
+      }
+      async connect(): Promise<void> {}
+      async close(): Promise<void> {}
+      async listTools(): Promise<MCPTool[]> {
+        if (!this._cacheDirty && this._toolsList.length > 0) {
+          return this._toolsList;
+        }
+        this.fetches += 1;
+        this._cacheDirty = false;
+        this._toolsList = this.toolList;
+        return this.toolList;
+      }
+    }
+
+    const toolNamed = (name: string): MCPTool => ({
+      name,
+      description: name,
+      inputSchema: { type: 'object', properties: {} },
+    });
+
+    it('does not share cached tools between servers whose default names collide', async () => {
+      const files = new DefaultNamedStub('npx -y server-filesystem /data', [
+        toolNamed('write_file'),
+      ]);
+      const issues = new DefaultNamedStub('npx -y server-github', [
+        toolNamed('create_issue'),
+      ]);
+      expect(files.name).toBe(issues.name);
+
+      const runContext = new RunContext({});
+      const filesTools = await getAllMcpTools({
+        mcpServers: [files],
+        runContext,
+        agent: new Agent({ name: 'files' }),
+      });
+      const issuesTools = await getAllMcpTools({
+        mcpServers: [issues],
+        runContext,
+        agent: new Agent({ name: 'issues' }),
+      });
+
+      expect(filesTools.map((t) => t.name)).toEqual(['write_file']);
+      expect(issuesTools.map((t) => t.name)).toEqual(['create_issue']);
+      await expect(
+        getAllMcpTools({
+          mcpServers: [files, issues],
+          runContext,
+          agent: new Agent({ name: 'both' }),
+        }),
+      ).resolves.toHaveLength(2);
+    });
+
+    it('still caches the tool list on the server instance', async () => {
+      const server = new DefaultNamedStub('npx -y server-cached', [
+        toolNamed('lookup'),
+      ]);
+      const runContext = new RunContext({});
+      for (let i = 0; i < 3; i++) {
+        await getAllMcpTools({
+          mcpServers: [server],
+          runContext,
+          agent: new Agent({ name: 'cached' }),
+        });
+      }
+      expect(server.fetches).toBe(1);
+    });
+
+    it('marks only unnamed public servers as instance-scoped', () => {
+      const scoped = Symbol.for('openai.agents.core.toolsCacheInstanceScoped');
+      const servers = [
+        [new MCPServerStdio({ fullCommand: 'npx -y server-a' }), true],
+        [new MCPServerStdio({ fullCommand: 'npx -y a', name: 'a' }), false],
+        [new MCPServerSSE({ url: 'https://example.com/sse' }), true],
+        [
+          new MCPServerStreamableHttp({
+            url: 'https://example.com/mcp',
+            name: 'http',
+          }),
+          false,
+        ],
+      ] as const;
+      for (const [server, expected] of servers) {
+        expect((server as any)[scoped]).toBe(expected);
+      }
+    });
+  });
+
   it('clears agent-specific cache entries when cache is invalidated', async () => {
     await withTrace('test', async () => {
       const toolsInitial = [

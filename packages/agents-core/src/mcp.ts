@@ -47,6 +47,7 @@ import {
   BaseMCPServerStdio,
   BaseMCPServerStreamableHttp,
   MCPTool,
+  TOOLS_CACHE_INSTANCE_SCOPED,
 } from './mcpShared';
 import {
   LISTED_TOOL_KEY,
@@ -653,8 +654,10 @@ async function getMcpToolsFromServer<TContext = UnknownContext>({
   });
   const serverName = server.name;
   const skipSharedCache =
-    TOOLS_CACHE_SESSION_ID in server &&
-    server[TOOLS_CACHE_SESSION_ID] === undefined;
+    (TOOLS_CACHE_SESSION_ID in server &&
+      server[TOOLS_CACHE_SESSION_ID] === undefined) ||
+    (TOOLS_CACHE_INSTANCE_SCOPED in server &&
+      server[TOOLS_CACHE_INSTANCE_SCOPED] === true);
   // Use cache key generator injected from the outside, or the default if absent.
   const cachedMcpTools =
     server.cacheToolsList && !skipSharedCache
