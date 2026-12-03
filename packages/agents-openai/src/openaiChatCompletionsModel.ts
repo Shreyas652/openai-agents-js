@@ -770,6 +770,20 @@ export class OpenAIChatCompletionsModel implements Model {
       requestData.reasoning_effort = 'none';
     }
 
+    // The official API deprecated max_tokens in favor of max_completion_tokens,
+    // and reasoning models reject max_tokens. Compatible providers may only
+    // accept max_tokens, and predicted outputs still use it, so leave those as-is.
+    if (
+      request.modelSettings.maxTokens !== undefined &&
+      isOfficialOpenAIEndpoint(this.#client.baseURL, 'http') &&
+      !('max_tokens' in providerData) &&
+      !('max_completion_tokens' in providerData) &&
+      !('prediction' in providerData)
+    ) {
+      delete requestData.max_tokens;
+      requestData.max_completion_tokens = request.modelSettings.maxTokens;
+    }
+
     if (!requestData.tools?.length) {
       delete requestData.parallel_tool_calls;
     }
