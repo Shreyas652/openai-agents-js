@@ -679,6 +679,31 @@ describe('itemsToLanguageV2Messages', () => {
     ]);
   });
 
+  test('drops Responses reasoning items without a summary', () => {
+    const model = stubModel({}, { provider: 'anthropic.messages' });
+    const messages = itemsToLanguageV2Messages(model, [
+      { role: 'user', content: 'hi' } as any,
+      {
+        type: 'reasoning',
+        id: 'rs_123',
+        content: [],
+        providerData: { id: 'rs_123', encrypted_content: 'opaque' },
+      } as any,
+      {
+        role: 'assistant',
+        status: 'completed',
+        content: [{ type: 'output_text', text: 'hello' }],
+      } as any,
+    ]);
+
+    expect(messages.map((message) => message.role)).toEqual([
+      'user',
+      'assistant',
+    ]);
+    const assistantContent = messages[1].content as Array<{ type: string }>;
+    expect(assistantContent.map((part) => part.type)).toEqual(['text']);
+  });
+
   test('preserves reasoning order around provider-executed tool search', () => {
     const items: protocol.ModelItem[] = [
       {

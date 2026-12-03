@@ -762,6 +762,13 @@ export function itemsToLanguageV2Messages(
       continue;
     }
 
+    if (item.type === 'reasoning') {
+      // Reasoning without text, such as an OpenAI Responses reasoning item
+      // without a summary, has nothing an AI SDK prompt can carry. Drop it
+      // instead of failing the run (e.g. after a handoff from a Responses agent).
+      continue;
+    }
+
     if (item.type === 'unknown') {
       flushPendingReasonerReasoningToMessages();
       messages.push({ ...(item.providerData ?? {}) } as LanguageModelV2Message);
